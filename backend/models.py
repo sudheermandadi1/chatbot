@@ -339,6 +339,17 @@ class MCPAuditLog(Base):
 
 
 
+from sqlalchemy import (
+    String,
+    Text,
+    Float,
+    DateTime,
+    ForeignKey,
+    Integer)
+
+from pgvector.sqlalchemy import Vector
+
+
 class UserMemory(Base):
     __tablename__ = "user_memories"
 
