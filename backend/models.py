@@ -338,20 +338,6 @@ class MCPAuditLog(Base):
 
 
 
-from uuid import UUID, uuid4
-from datetime import datetime
-
-from sqlalchemy import (
-    String,
-    Text,
-    Float,
-    DateTime,
-    ForeignKey,
-    Integer,
-)
-from sqlalchemy.orm import Mapped, mapped_column
-from pgvector.sqlalchemy import Vector
-
 
 class UserMemory(Base):
     __tablename__ = "user_memories"
