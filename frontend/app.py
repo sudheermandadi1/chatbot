@@ -9,6 +9,11 @@ from api_client import (
     send_message,
     cancel_mutation,
     confirm_mutation,
+    login,
+    get_me,
+    list_mcp_clients, create_mcp_client, list_org_datasets,
+    set_dataset_permissions, revoke_dataset_permissions, rotate_mcp_key,
+    set_mcp_client_status, list_employees, create_employee, set_employee_status,
 )
 
 
@@ -29,6 +34,8 @@ st.caption("Core agent with REST, MCP, and CSV dataset tools")
 
 
 DEFAULT_STATE = {
+    "access_token": None,
+    "current_user": None,
     "conversation_id": None,
     "messages": [],
     "activate_dataset_table": None,
@@ -42,7 +49,56 @@ for key, value in DEFAULT_STATE.items():
         st.session_state[key] = value
 
 
+# Human-user login. The JWT is kept only in this Streamlit session.
+if not st.session_state.access_token:
+    st.title("AI Assistant")
+    st.subheader("Sign in")
+    with st.form("login_form"):
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Log in", use_container_width=True)
+    if submitted:
+        try:
+            auth_result = login(email, password)
+            st.session_state.access_token = auth_result["access_token"]
+            st.session_state.current_user = auth_result.get("user")
+            st.rerun()
+        except httpx.HTTPStatusError as exc:
+            try:
+                detail = exc.response.json().get("detail", "Login failed.")
+            except (ValueError, AttributeError):
+                detail = "Login failed."
+            st.error(detail)
+        except httpx.RequestError:
+            st.error("Could not connect to the backend.")
+    st.stop()
+
+# Validate token and refresh the server-authoritative identity.
+try:
+    st.session_state.current_user = get_me(st.session_state.access_token)
+except httpx.HTTPStatusError as exc:
+    if exc.response.status_code == 401:
+        # Clear everything, so the next person to log in in this browser tab
+        # does not see the previous user's chat or dataset.
+        for key, value in DEFAULT_STATE.items():
+            st.session_state[key] = value
+        st.warning("Your session expired. Please log in again.")
+        st.rerun()
+    raise
+except httpx.RequestError:
+    st.error("Could not validate your session because the backend is unavailable.")
+    st.stop()
+
+
 with st.sidebar:
+    st.caption(
+        f"Signed in: {st.session_state.current_user.get('email', '')} "
+        f"({st.session_state.current_user.get('role', 'user')})"
+    )
+    if st.button("Log out", use_container_width=True):
+        for key, value in DEFAULT_STATE.items():
+            st.session_state[key] = value
+        st.rerun()
     st.header("Chat settings")
 
     if st.button("+ New chat", use_container_width=True):
@@ -87,6 +143,11 @@ with st.sidebar:
                                     uploaded_file.name,
                                     file_bytes,
                                     "text/csv",
+                                )
+                            },
+                            headers={
+                                "Authorization": (
+                                    f"Bearer {st.session_state.access_token}"
                                 )
                             },
                             timeout=120.0,
@@ -192,6 +253,136 @@ with st.sidebar:
         st.caption("Upload a CSV file to enable dataset tools.")
 
 
+# Company Admin management area. All operations are authorized again by FastAPI.
+if st.session_state.current_user.get("role") == "admin":
+    with st.expander("🏢 Company Admin — MCP & Employee Management", expanded=False):
+        st.caption(f"Organization: {st.session_state.current_user.get('organization_id')}")
+        mcp_tab, permissions_tab, employees_tab = st.tabs(
+            ["MCP Clients", "Dataset Permissions", "Employees"]
+        )
+
+        with mcp_tab:
+            st.subheader("Create MCP client")
+            with st.form("create_mcp_client_form"):
+                client_name = st.text_input("Client name", placeholder="reporting-application")
+                client_description = st.text_area("Description (optional)")
+                create_client_clicked = st.form_submit_button("Create MCP client")
+            one_time_key = None
+            if create_client_clicked:
+                try:
+                    created = create_mcp_client(
+                        client_name, client_description or None,
+                        st.session_state.access_token,
+                    )
+                    st.success("MCP client created. Copy the API key now; it is shown only in this response.")
+                    st.code(created["api_key"], language=None)
+                    st.write(f"Client ID: `{created['client_id']}`")
+                    st.session_state["company_admin_refresh"] = True
+                except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                    detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+                    st.error(f"Could not create MCP client: {detail}")
+
+            try:
+                client_data = list_mcp_clients(st.session_state.access_token)
+                clients = client_data.get("clients", [])
+                if clients:
+                    st.subheader("Existing MCP clients")
+                    for client in clients:
+                        with st.container(border=True):
+                            col1, col2 = st.columns([3, 1])
+                            with col1:
+                                st.write(f"**{client['name']}**")
+                                st.caption(f"ID: {client['id']} · Last used: {client.get('last_used_at') or 'Never'}")
+                            with col2:
+                                st.write("Active" if client["is_active"] else "Disabled")
+                            action1, action2 = st.columns(2)
+                            with action1:
+                                if st.button("Rotate API key", key=f"rotate_{client['id']}"):
+                                    rotated = rotate_mcp_key(client["id"], st.session_state.access_token)
+                                    one_time_key = (client["id"], rotated["api_key"], "rotated")
+                            with action2:
+                                next_status = not client["is_active"]
+                                label = "Disable" if client["is_active"] else "Enable"
+                                if st.button(label, key=f"status_{client['id']}"):
+                                    set_mcp_client_status(client["id"], next_status, st.session_state.access_token)
+                                    st.rerun()
+                            if one_time_key and one_time_key[0] == client["id"]:
+                                st.warning("New API key — copy it now. The previous key is invalid.")
+                                st.code(one_time_key[1], language=None)
+                else:
+                    st.info("No MCP clients have been created for this organization yet.")
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                st.error(f"Could not load MCP clients: {exc}")
+
+        with permissions_tab:
+            st.subheader("Grant or revoke dataset access")
+            try:
+                clients = list_mcp_clients(st.session_state.access_token).get("clients", [])
+                datasets = list_org_datasets(st.session_state.access_token).get("datasets", [])
+                if not clients or not datasets:
+                    st.info("Create an MCP client and upload a dataset to this organization first.")
+                else:
+                    client_options = {f"{c['name']} ({c['id'][:8]})": c for c in clients}
+                    dataset_options = {f"{d['filename']} ({d['id'][:8]})": d for d in datasets}
+                    selected_client_label = st.selectbox("MCP client", list(client_options))
+                    selected_dataset_label = st.selectbox("Dataset", list(dataset_options))
+                    selected_client = client_options[selected_client_label]
+                    selected_dataset = dataset_options[selected_dataset_label]
+                    existing = next((p for p in selected_client.get("permissions", [])
+                                     if p["dataset_id"] == selected_dataset["id"]), None)
+                    # One widget per client/dataset pair, so ticks made for one
+                    # pair are never saved onto another.
+                    pair = f"{selected_client['id']}_{selected_dataset['id']}"
+                    can_read = st.checkbox("Read", value=existing["can_read"] if existing else True, key=f"read_{pair}")
+                    can_write = st.checkbox("Write", value=existing["can_write"] if existing else False, key=f"write_{pair}")
+                    can_approve = st.checkbox("Approve mutations", value=existing["can_approve"] if existing else False, key=f"approve_{pair}")
+                    if st.button("Save permissions", type="primary"):
+                        set_dataset_permissions(selected_client["id"], selected_dataset["id"],
+                            {"can_read": can_read, "can_write": can_write, "can_approve": can_approve},
+                            st.session_state.access_token)
+                        st.success("Dataset permissions saved.")
+                        st.rerun()
+                    if existing and st.button("Revoke all access"):
+                        revoke_dataset_permissions(selected_client["id"], selected_dataset["id"],
+                                                   st.session_state.access_token)
+                        st.success("Dataset access revoked.")
+                        st.rerun()
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                st.error(f"Could not manage dataset permissions: {exc}")
+
+        with employees_tab:
+            st.subheader("Create employee account")
+            with st.form("create_employee_form"):
+                employee_email = st.text_input("Employee email")
+                employee_password = st.text_input("Temporary password (minimum 12 characters)", type="password")
+                employee_role = st.selectbox("Role", ["user", "admin"])
+                create_employee_clicked = st.form_submit_button("Create employee")
+            if create_employee_clicked:
+                try:
+                    create_employee(employee_email, employee_password, employee_role,
+                                    st.session_state.access_token)
+                    st.success("Employee account created.")
+                except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                    detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+                    st.error(f"Could not create employee: {detail}")
+            try:
+                employees = list_employees(st.session_state.access_token).get("employees", [])
+                for employee in employees:
+                    emp_col, status_col = st.columns([4, 1])
+                    with emp_col:
+                        st.write(f"**{employee['email']}** · {employee['role']}")
+                        st.caption(employee["id"])
+                    with status_col:
+                        next_active = not employee["is_active"]
+                        action_label = "Disable" if employee["is_active"] else "Enable"
+                        if st.button(action_label, key=f"employee_status_{employee['id']}"):
+                            set_employee_status(employee["id"], next_active,
+                                                st.session_state.access_token)
+                            st.rerun()
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                st.error(f"Could not load employees: {exc}")
+
+
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
@@ -215,6 +406,7 @@ if prompt:
             try:
                 result = send_message(
                     message=prompt,
+                    access_token=st.session_state.access_token,
                     conversation_id=st.session_state.conversation_id,
                     active_dataset_id=st.session_state.dataset_id,
                     active_dataset_table=(
@@ -240,16 +432,12 @@ if prompt:
 
                 st.session_state.conversation_id = str(conversation_id)
 
-                if "pending_mutations" in result:
+                # Only a new preview replaces the current one. A follow-up
+                # question must not hide a change that is still pending.
+                if result.get("pending_mutations"):
                     st.session_state.pending_mutation = (
                         result["pending_mutations"]
                     )
-                elif "pending_mutation" in result:
-                    st.session_state.pending_mutation = (
-                        result["pending_mutation"]
-                    )
-                else:
-                    st.session_state.pending_mutation = None
 
                 st.markdown(reply)
 
@@ -351,6 +539,10 @@ if pending and dataset_id:
                     result = confirm_mutation(
                         pending_id=str(pending_id),
                         dataset_id=dataset_id,
+                        confirmation_token=str(
+                            pending.get("confirmation_token") or ""
+                        ),
+                        access_token=st.session_state.access_token,
                     )
 
                 if result.get("success"):
@@ -379,6 +571,10 @@ if pending and dataset_id:
                     detail = "The backend rejected the confirmation."
 
                 st.error(f"Confirmation failed: {detail}")
+                # 400 means this preview can no longer be used (expired,
+                # cancelled, or data changed), so do not keep showing it.
+                if exc.response.status_code == 400:
+                    st.session_state.pending_mutation = None
 
             except httpx.RequestError:
                 logger.exception("Mutation confirmation request failed")
@@ -395,6 +591,7 @@ if pending and dataset_id:
                 result = cancel_mutation(
                     pending_id=str(pending_id),
                     dataset_id=dataset_id,
+                    access_token=st.session_state.access_token,
                 )
 
                 if result.get("success") and result.get("cancelled"):
@@ -421,6 +618,10 @@ if pending and dataset_id:
                     detail = "The backend rejected the cancellation."
 
                 st.error(f"Cancellation failed: {detail}")
+                # 400 means this preview can no longer be used (expired,
+                # cancelled, or data changed), so do not keep showing it.
+                if exc.response.status_code == 400:
+                    st.session_state.pending_mutation = None
 
             except httpx.RequestError:
                 logger.exception("Mutation cancellation request failed")

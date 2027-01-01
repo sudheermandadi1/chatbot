@@ -6,8 +6,12 @@ sqlalchemy[asyncio]
 asyncpg
 python-dotenv
 fastapi
-mcp
+mcp<2
 fastmcp
 pandas
 python-multipart
 sqlglot
+mcp[cli]
+uvicorn
+sqlalchemy[asyncio]
+psycopg[binary]

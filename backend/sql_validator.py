@@ -17,19 +17,12 @@ BLOCKED_FUNCTIONS = {
     "PG_READ_FILE",
     "PG_READ_BINARY_FILE",
     "PG_LS_DIR",
-    "PG_STAT_FILE",
-    "PG_RELOAD_CONF",
-    "PG_ROTATE_LOGFILE",
-    "PG_LOGFILE_ROTATE",
-    "NEXTVAL",
-    "SETVAL",
-    "LO_IMPORT",
-    "LO_EXPORT",
-    "DBLINK",
-    "DBLINK_EXEC",
-    "PG_ADVISORY_LOCK",
-    "PG_ADVISORY_XACT_LOCK",
+    "PG_STAT_FILE"
 }
+
+
+# Unmodelled functions that are safe for analysis queries.
+SAFE_ANONYMOUS_FUNCTIONS = {"AGE"}
 
 
 def _function_name(node: exp.Func) -> str:
@@ -39,7 +32,7 @@ def _function_name(node: exp.Func) -> str:
     if name == "ANONYMOUS":
         name = getattr(node, "name", "") or ""
 
-    return str(name).upper()
+    return str(name).upper()    
 
 
 def validate_dataset_select(sql: str, table_name: str) -> str:
@@ -89,6 +82,18 @@ def validate_dataset_select(sql: str, table_name: str) -> str:
             function_name = _function_name(node)
 
             if function_name in BLOCKED_FUNCTIONS:
+                raise ValueError(
+                    f"The SQL function {function_name} is not allowed."
+                )
+
+            # Functions SQLGlot does not model (query_to_xml, table_to_xml,
+            # dblink, current_setting, lo_*, ...) can execute SQL from a
+            # string or reach other tables/files, bypassing the table check
+            # above. Reject every unknown function unless allowlisted.
+            if (
+                isinstance(node, exp.Anonymous)
+                and function_name not in SAFE_ANONYMOUS_FUNCTIONS
+            ):
                 raise ValueError(
                     f"The SQL function {function_name} is not allowed."
                 )

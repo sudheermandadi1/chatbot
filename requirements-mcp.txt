@@ -1,0 +1,16 @@
+# Additional dependencies for the governed Database MCP backend.
+# Keep your existing application requirements.txt; install this file in addition.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+mcp>=1.24,<2
+SQLAlchemy>=2.0,<3
+psycopg2-binary>=2.9,<3
+pandas>=2.2,<4
+python-multipart>=0.0.9
+python-dotenv>=1.0,<2
+sqlglot>=25,<30
+httpx>=0.27,<1
+openai>=1.66
+streamlit>=1.40,<2
+alembic
+pgvector

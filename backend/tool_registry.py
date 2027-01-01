@@ -1,5 +1,4 @@
 
-import asyncio
 import logging
 import os
 import re
@@ -233,7 +232,7 @@ async def discover_weather_tool() -> list[dict[str, Any]]:
     return discovered
 
 
-def get_available_tools():
+async def get_available_tools():
     tools = [
         EXCHANGE_TOOL,
         DATASET_QUERY_TOOL,
@@ -251,7 +250,7 @@ def get_available_tools():
     }
 
     try:
-        discovered = asyncio.run(discover_weather_tool())
+        discovered = await discover_weather_tool()
         registered_count = 0
 
         for item in discovered:
@@ -290,7 +289,7 @@ async def invoke_weather_tool(
     async with streamable_http_client(WEATHER_MCP_URL) as (
         read_stream,
         write_stream,
-        _get_session_id,
+        _get_session_id,  
     ):
         async with ClientSession(
             read_stream,
@@ -327,7 +326,7 @@ async def invoke_weather_tool(
             }
 
 
-def execute_tools(
+async def execute_tools(
     name: str,
     arguments: dict[str, Any],
     registry: dict[str, dict[str, Any]],
@@ -335,6 +334,7 @@ def execute_tools(
     active_dataset_table: str | None = None,
     allow_confirm: bool = False,
     db=None,
+    actor_user_id=None,
 ) -> Any:
     if name not in registry:
         raise ValueError(f"Unregistered tool: {name}")
@@ -345,20 +345,18 @@ def execute_tools(
     kind = registry[name]["kind"]
 
     if kind == "rest":
-        response = httpx.post(
-            f"{EXCHANGE_API_URL}/convert",
-            json=arguments,
-            timeout=20.0,
-        )
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.post(
+                f"{EXCHANGE_API_URL}/convert",
+                json=arguments,
+            )
         response.raise_for_status()
         return response.json()
 
     if kind == "mcp":
-        return asyncio.run(
-            invoke_weather_tool(
-                registry[name]["original_name"],
-                arguments,
-            )
+        return await invoke_weather_tool(
+            registry[name]["original_name"],
+            arguments,
         )
 
     # Confirmation and cancellation must be handled before the
@@ -374,19 +372,22 @@ def execute_tools(
                 "An active dataset and database session are required."
             )
 
-        return confirm_dataset_mutation(
+        return await confirm_dataset_mutation(
             pending_id=arguments["pending_id"],
             dataset_id=active_dataset_id,
             db=db,
+            executor_user_id=actor_user_id,
         )
 
     if kind == "dataset_cancel":
         if not active_dataset_id:
             raise ValueError("No active dataset is selected.")
 
-        return cancel_dataset_mutation(
+        return await cancel_dataset_mutation(
             pending_id=arguments["pending_id"],
             dataset_id=active_dataset_id,
+            db=db,
+            requester_user_id=actor_user_id,
         )
 
     if kind in {"dataset_query", "dataset_preview"}:
@@ -397,19 +398,20 @@ def execute_tools(
             raise ValueError("A database session is required.")
 
         if name == "query_dataset":
-            return query_dataset(
+            return await query_dataset(
                 dataset_id=active_dataset_id,
                 sql=arguments["sql"],
                 db=db,
             )
 
         if name == "preview_dataset_mutation":
-            return preview_dataset_mutation(
+            return await preview_dataset_mutation(
                 dataset_id=active_dataset_id,
                 operation=arguments["operation"],
                 conditions=arguments["conditions"],
                 values=arguments.get("values"),
                 db=db,
+                requester_user_id=actor_user_id,
             )
 
     raise ValueError(f"Unsupported tool type: {kind}")
