@@ -47,11 +47,7 @@ async def generate_response_with_memory(
     max_tool_calls: int | None = None,
     max_tool_rounds: int | None = None,
 ) -> dict[str, Any]:
-    """Memory-aware chat completion that can coexist with existing application tools.
-
-    base_tool_executor is the callback for your existing dataset/MCP tools. It receives
-    (tool_name, parsed_arguments). Keep your existing authorization inside that callback.
-    """
+   
     if not history:
         raise ValueError("Conversation history is empty.")
 

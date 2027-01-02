@@ -1,11 +1,14 @@
-from sqlalchemy import select, func
+from datetime import datetime
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import (
     Conversation,
-    Message,
     MemoryProcessingJob,
+    Message,
 )
+
 
 BATCH_SIZE = 10
 
@@ -14,9 +17,12 @@ async def schedule_memory_extraction(
     db: AsyncSession,
     conversation_id,
     user_id,
+    *,
+    force: bool = False,
+    inactive_before: datetime | None = None,
 ):
+  
 
-    # Lock the conversation to avoid concurrent job creation.
     conversation = await db.scalar(
         select(Conversation)
         .where(
@@ -29,30 +35,40 @@ async def schedule_memory_extraction(
     if conversation is None:
         return None
 
-    # Don't create another job while one is being processed.
-    active_job = await db.scalar(
-        select(MemoryProcessingJob.id).where(
-            MemoryProcessingJob.conversation_id == conversation_id,
-            MemoryProcessingJob.status.in_(
-                ["pending", "processing"]
-            ),
+    if force:
+        if inactive_before is None:
+            raise ValueError(
+                "inactive_before is required when force=True."
+            )
+
+        last_activity = await db.scalar(
+            select(func.max(Message.created_at)).where(
+                Message.conversation_id == conversation_id,
+            )
         )
+
+        if last_activity is None or last_activity > inactive_before:
+            return None
+
+    active_job_id = await db.scalar(
+        select(MemoryProcessingJob.id)
+        .where(
+            MemoryProcessingJob.conversation_id == conversation_id,
+            MemoryProcessingJob.status.in_(["pending", "processing"]),
+        )
+        .limit(1)
     )
 
-    if active_job:
-        return active_job
+    if active_job_id is not None:
+        return active_job_id
 
-    # Find the last successfully processed message.
     last_processed_id = await db.scalar(
-        select(
-            func.max(MemoryProcessingJob.end_message_id)
-        ).where(
+        select(func.max(MemoryProcessingJob.end_message_id)).where(
             MemoryProcessingJob.conversation_id == conversation_id,
             MemoryProcessingJob.status == "completed",
         )
     )
 
-    # Retrieve the next batch of messages.
     messages = (
         await db.scalars(
             select(Message)
@@ -65,32 +81,39 @@ async def schedule_memory_extraction(
         )
     ).all()
 
-    if len(messages) < BATCH_SIZE:
+    if not messages:
         return None
 
-    existing_batch = await db.scalar(
-    select(MemoryProcessingJob.id).where(
-        MemoryProcessingJob.conversation_id == conversation_id,
-        MemoryProcessingJob.start_message_id == messages[0].id,
-        MemoryProcessingJob.end_message_id == messages[-1].id,
-    )
-)
+    if not force and len(messages) < BATCH_SIZE:
+        return None
 
-    if existing_batch:
-        return existing_batch
+    start_message_id = messages[0].id
+    end_message_id = messages[-1].id
+
+    # The database has a unique constraint on this exact batch.
+    # A failed batch must not be silently recreated on every inactivity scan.
+    existing_batch_id = await db.scalar(
+        select(MemoryProcessingJob.id).where(
+            MemoryProcessingJob.conversation_id == conversation_id,
+            MemoryProcessingJob.start_message_id == start_message_id,
+            MemoryProcessingJob.end_message_id == end_message_id,
+        )
+    )
+
+    if existing_batch_id is not None:
+        return existing_batch_id
 
     job = MemoryProcessingJob(
         user_id=user_id,
         conversation_id=conversation_id,
-        start_message_id=messages[0].id,
-        end_message_id=messages[-1].id,
+        start_message_id=start_message_id,
+        end_message_id=end_message_id,
         status="pending",
         processed_message_count=0,
         extraction_version=1,
     )
 
     db.add(job)
-
     await db.commit()
     await db.refresh(job)
 

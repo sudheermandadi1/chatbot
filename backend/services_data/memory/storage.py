@@ -3,6 +3,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import UserMemory
 
+SIMILARITY_THRESHOLD = 0.90
+
 
 async def store_memories(
     db: AsyncSession,
@@ -12,24 +14,43 @@ async def store_memories(
     memories: list[dict],
     embeddings: list[list[float]],
 ):
+
     if len(memories) != len(embeddings):
-        raise ValueError("Memory and embedding counts do not match.")
-
-    memory_ids = []
-    new_memories = []
-
-    for memory, embedding in zip(memories, embeddings):
-
-        existing_id = await db.scalar(
-            select(UserMemory.id).where(
-                UserMemory.user_id == user_id,
-                UserMemory.organization_id == organization_id,
-                UserMemory.content == memory["content"],
-            )
+        raise ValueError(
+            "Memory and embedding counts do not match."
         )
 
-        if existing_id is not None:
-            memory_ids.append(existing_id)
+    memory_ids = [None] * len(memories)
+
+    for index, (memory, embedding) in enumerate(
+        zip(memories, embeddings)
+    ):
+
+        distance = UserMemory.embedding.cosine_distance(
+            embedding
+        )
+
+        result = await db.execute(
+            select(
+                UserMemory.id,
+                distance.label("distance"),
+            )
+            .where(
+                UserMemory.user_id == user_id,
+                UserMemory.organization_id == organization_id,
+            )
+            .order_by(distance.asc())
+            .limit(1)
+        )
+
+        existing = result.first()
+
+        if (
+            existing is not None
+            and 1 - existing.distance >= SIMILARITY_THRESHOLD
+        ):
+
+            memory_ids[index] = existing.id
             continue
 
         new_memory = UserMemory(
@@ -43,11 +64,9 @@ async def store_memories(
         )
 
         db.add(new_memory)
-        new_memories.append(new_memory)
 
-    await db.flush()
+        await db.flush()
 
-    for memory in new_memories:
-        memory_ids.append(memory.id)
+        memory_ids[index] = new_memory.id
 
     return memory_ids

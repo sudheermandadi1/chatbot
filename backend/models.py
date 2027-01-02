@@ -417,16 +417,6 @@ class UserMemory(Base):
 
 
 
-
-    from sqlalchemy import (
-    String,
-    Integer,
-    Text,
-    DateTime,
-    ForeignKey,
-    UniqueConstraint,
-)
-
 class MemoryProcessingJob(Base):
     __tablename__ = "memory_processing_jobs"
 
@@ -520,17 +510,6 @@ class MemoryProcessingJob(Base):
 
 
 
-from datetime import datetime, timezone
-from uuid import UUID, uuid4
-
-from sqlalchemy import (
-    DateTime,
-    ForeignKey,
-    String,
-    Text,
-    Uuid,
-)
-
 
 
 class ConversationSummary(Base):
@@ -550,11 +529,11 @@ class ConversationSummary(Base):
     )
 
     organization_id: Mapped[UUID] = mapped_column(
-    Uuid,
-    ForeignKey("organizations.id", ondelete="CASCADE"),
-    nullable=False,
-    index=True,
-)
+        Uuid,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
 
     source_conversation_id: Mapped[UUID | None] = mapped_column(
         Uuid,
@@ -578,6 +557,11 @@ class ConversationSummary(Base):
         nullable=False,
     )
 
+    embedding = mapped_column(
+        Vector(1536),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,
@@ -590,7 +574,7 @@ class ConversationSummary(Base):
         onupdate=utc_now,
         nullable=False,
     )
-
+    
 class MemorySummaryLink(Base):
 
     __tablename__ = "memory_summary_links"
